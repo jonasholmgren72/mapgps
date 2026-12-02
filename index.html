@@ -229,8 +229,10 @@
         <option value="16000000">Hög (skarpast, tar mer minne)</option>
       </select>
     </label>
+    <button class="btn primary" id="lastBtn" type="button" hidden>Öppna senaste karta</button>
     <button class="btn primary" id="pickBtn" type="button">Välj kartfil(er)</button>
     <button class="btn" id="backBtn" type="button" hidden>Tillbaka till kartan</button>
+    <button class="btn small" id="forgetBtn" type="button" hidden>Glöm sparad karta</button>
     <p class="fine">Stora GeoTIFF-filer visas först i lägre upplösning och skärps när du zoomar in. Filerna läses bara i telefonen och skickas inte någon annanstans. Koordinatsystem som stöds är bland annat SWEREF 99 TM, RT90, WGS 84, Web Mercator och UTM.</p>
     <details class="fine">
       <summary style="cursor:pointer;font-weight:700;color:var(--ink)">Har du en OCD-fil (OCAD)?</summary>
@@ -1692,6 +1694,7 @@
     m.textContent = msg || '';
     $('backBtn').hidden = !map;
     $('pickBtn').disabled = mode === 'loading';
+    $('lastBtn').disabled = mode === 'loading';
     $('pickBtn').textContent = mode === 'loading' ? 'Läser in kartan…' : (mode === 'error' ? 'Välj andra filer' : 'Välj kartfil(er)');
   }
 
@@ -1701,8 +1704,9 @@
     resize();
   }
 
-  async function openFile(files) {
+  async function openFile(files, fromSaved) {
     showStart('loading', 'Filerna är mottagna: ' + files.map(f => f.name + ' (' + nf1.format(f.size / 1048576) + ' MB)').join(', ') + '.');
+    try { localStorage.setItem('gk_loading', '1'); } catch (e) { /* ignore */ }
     await new Promise(r => setTimeout(r, 40));
     try {
       for (const f of files) {
@@ -1713,6 +1717,7 @@
       }
     } catch (e) {
       showStart('error', 'Telefonen kan inte läsa filen just nu. Om den ligger i OneDrive eller iCloud är den troligen inte hämtad till telefonen ännu. Spara den först på telefonen (Filer, På min iPhone) och välj den därifrån.');
+      endLoad();
       return;
     }
     try {
@@ -1728,7 +1733,10 @@
       else if (pos) { firstFixDone = false; onPos({ coords: { latitude: pos.lat, longitude: pos.lon, accuracy: pos.acc, heading: pos.heading, speed: pos.speed } }); }
       updateHud();
       schedule();
+      endLoad();
+      if (!fromSaved) saveLast(files);
     } catch (err) {
+      endLoad();
       const step = String(lastStatus).split('\n').pop();
       showStart('error', (err && err.message ? err.message : String(err)) + '\n\nTeknisk info: ' + (err && err.name ? err.name : 'Fel') + ' vid "' + step + '"');
     }
@@ -1755,6 +1763,71 @@
   const mq = window.matchMedia('(prefers-color-scheme: dark)');
   if (mq.addEventListener) mq.addEventListener('change', readColors);
   new MutationObserver(readColors).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+
+  /* ---------- Spara senast använda karta på telefonen (IndexedDB) ---------- */
+
+  let lastRec = null;
+  function idb() {
+    return new Promise((res, rej) => {
+      const r = indexedDB.open('gps-karta', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('files');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+  }
+  async function idbGet(k) {
+    const db = await idb();
+    return new Promise((res, rej) => { const q = db.transaction('files').objectStore('files').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+  }
+  async function idbSet(k, v) {
+    const db = await idb();
+    return new Promise((res, rej) => { const t = db.transaction('files', 'readwrite'); t.objectStore('files').put(v, k); t.oncomplete = () => res(); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); });
+  }
+  async function idbDel(k) {
+    const db = await idb();
+    return new Promise((res, rej) => { const t = db.transaction('files', 'readwrite'); t.objectStore('files').delete(k); t.oncomplete = () => res(); t.onerror = () => rej(t.error); });
+  }
+  function endLoad() { try { localStorage.removeItem('gk_loading'); } catch (e) { /* ignore */ } }
+  async function saveLast(files) {
+    try {
+      if (!('indexedDB' in window)) return;
+      await idbSet('last', { files: files.map(f => ({ name: f.name, blob: f, size: f.size })), quality: $('quality').value, crs: $('crs').value, crsOther: $('crsOther').value, saved: Date.now() });
+      try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* ignore */ }
+    } catch (e) { /* lagring misslyckades, appen fungerar ändå */ }
+  }
+  function showLast(rec) {
+    lastRec = rec;
+    const mb = rec.files.reduce((a, f) => a + (f.size || 0), 0) / 1048576;
+    $('lastBtn').textContent = 'Öppna senaste karta: ' + rec.files.map(f => f.name).join(', ') + ' (' + nf1.format(mb) + ' MB)';
+    $('lastBtn').hidden = false; $('forgetBtn').hidden = false;
+    $('pickBtn').classList.remove('primary');
+  }
+  async function openLast() {
+    if (!lastRec) return;
+    try {
+      if ($('quality').querySelector('option[value="' + lastRec.quality + '"]')) $('quality').value = lastRec.quality;
+      if (lastRec.crs) { $('crs').value = lastRec.crs; $('crsOtherField').hidden = $('crs').value !== 'other'; }
+      if (lastRec.crsOther) $('crsOther').value = lastRec.crsOther;
+    } catch (e) { /* ignore */ }
+    await openFile(lastRec.files.map(x => new File([x.blob], x.name)), true);
+  }
+  $('lastBtn').addEventListener('click', openLast);
+  $('forgetBtn').addEventListener('click', async () => {
+    try { await idbDel('last'); } catch (e) { /* ignore */ }
+    lastRec = null; $('lastBtn').hidden = true; $('forgetBtn').hidden = true; $('pickBtn').classList.add('primary');
+  });
+  (async () => {
+    try {
+      if (!('indexedDB' in window)) return;
+      const rec = await idbGet('last');
+      if (!rec || !rec.files || !rec.files.length) return;
+      showLast(rec);
+      let crashed = false;
+      try { crashed = !!localStorage.getItem('gk_loading'); } catch (e) { /* ignore */ }
+      if (crashed) { endLoad(); showStart('idle', 'Förra inläsningen avbröts, kanske för att telefonen fick slut på minne. Tryck på knappen för att försöka igen, eller välj en mindre karta.'); }
+      else openLast();
+    } catch (e) { /* ingen sparad karta */ }
+  })();
 
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').catch(() => { /* fungerar ändå online */ });
