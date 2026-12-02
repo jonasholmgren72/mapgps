@@ -209,31 +209,13 @@
       <circle cx="74" cy="46" r="6.5" fill="var(--accent)"/>
     </svg>
     <h1>Min position på kartan</h1>
-    <p id="startText">Välj en GeoTIFF, en OCAD-karta (.ocd), eller en kartbild (PNG eller JPG) tillsammans med dess världsfil. Kartan visas på skärmen och GPS:en visar var du befinner dig.</p>
+    <p id="startText">Välj en GeoTIFF eller en OCAD-karta (.ocd). Kartan visas på skärmen och GPS:en visar var du befinner dig.</p>
     <div id="startMsg" role="alert" hidden></div>
-    <label class="field" id="crsField">Koordinatsystem (om det saknas i filen)
-      <select id="crs">
-        <option value="3006">SWEREF 99 TM (EPSG:3006)</option>
-        <option value="3021">RT90 2,5 gon V (EPSG:3021)</option>
-        <option value="4326">WGS 84 (EPSG:4326)</option>
-        <option value="3857">Web Mercator (EPSG:3857)</option>
-        <option value="other">Annan EPSG-kod…</option>
-      </select>
-    </label>
-    <label class="field" id="crsOtherField" hidden>EPSG-kod
-      <input id="crsOther" type="number" inputmode="numeric" placeholder="till exempel 3011">
-    </label>
-    <label class="field" id="qualityField">Detaljnivå
-      <select id="quality">
-        <option value="9000000">Normal (snabbare)</option>
-        <option value="16000000">Hög (skarpast, tar mer minne)</option>
-      </select>
-    </label>
     <button class="btn primary" id="lastBtn" type="button" hidden>Öppna senaste karta</button>
     <button class="btn primary" id="pickBtn" type="button">Välj kartfil(er)</button>
     <button class="btn" id="backBtn" type="button" hidden>Tillbaka till kartan</button>
     <button class="btn small" id="forgetBtn" type="button" hidden>Glöm sparad karta</button>
-    <p class="fine">Stora GeoTIFF-filer visas först i lägre upplösning och skärps när du zoomar in. Filerna läses bara i telefonen och skickas inte någon annanstans. Koordinatsystem som stöds är bland annat SWEREF 99 TM, RT90, WGS 84, Web Mercator och UTM.</p>
+    <p class="fine">Stora GeoTIFF-filer visas först i lägre upplösning och skärps när du zoomar in. Filerna läses bara i telefonen och skickas inte någon annanstans. Kartans koordinatsystem läses ur filen.</p>
     <details class="fine">
       <summary style="cursor:pointer;font-weight:700;color:var(--ink)">Har du en OCD-fil (OCAD)?</summary>
       <p style="margin-top:8px">Välj .ocd-filen direkt. Det fungerar för OCAD 10, 11, 12 och 2018, och kartan måste ha verkliga koordinater (Real World Coordinates). Hela kartan visas, även stora kartdatabaser. Den ritas först som översikt och skärps när du zoomar in. Texter visas inte ännu, och dolda symboler i OCAD hoppas över. Äldre OCAD-filer (version 9 och tidigare) kan inte läsas.</p>
@@ -1024,9 +1006,9 @@
     return { a: l[0], d: l[1], b: l[2], e: l[3], c: l[4], f: l[5] };
   }
 
+  const QUALITY = 9000000;   // pixelbudget för översiktsbilden
   function getCrs() {
-    const v = $('crs').value;
-    return v === 'other' ? parseInt($('crsOther').value, 10) : parseInt(v, 10);
+    return 3006;             // reserv om filen saknar koordinatsystem: SWEREF 99 TM
   }
 
   async function imageSize(file) {
@@ -1721,7 +1703,7 @@
       return;
     }
     try {
-      const m = await loadMap(files, +$('quality').value);
+      const m = await loadMap(files, QUALITY);
       map = m;
       detailSeq++;
       pos = pos; px = null; firstFixDone = false;
@@ -1742,7 +1724,6 @@
     }
   }
 
-  $('crs').addEventListener('change', () => { $('crsOtherField').hidden = $('crs').value !== 'other'; });
   $('pickBtn').addEventListener('click', () => $('file').click());
   $('changeBtn').addEventListener('click', () => $('file').click());
   $('file').addEventListener('change', e => {
@@ -1791,7 +1772,7 @@
   async function saveLast(files) {
     try {
       if (!('indexedDB' in window)) return;
-      await idbSet('last', { files: files.map(f => ({ name: f.name, blob: f, size: f.size })), quality: $('quality').value, crs: $('crs').value, crsOther: $('crsOther').value, saved: Date.now() });
+      await idbSet('last', { files: files.map(f => ({ name: f.name, blob: f, size: f.size })), saved: Date.now() });
       try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* ignore */ }
     } catch (e) { /* lagring misslyckades, appen fungerar ändå */ }
   }
@@ -1804,11 +1785,6 @@
   }
   async function openLast() {
     if (!lastRec) return;
-    try {
-      if ($('quality').querySelector('option[value="' + lastRec.quality + '"]')) $('quality').value = lastRec.quality;
-      if (lastRec.crs) { $('crs').value = lastRec.crs; $('crsOtherField').hidden = $('crs').value !== 'other'; }
-      if (lastRec.crsOther) $('crsOther').value = lastRec.crsOther;
-    } catch (e) { /* ignore */ }
     await openFile(lastRec.files.map(x => new File([x.blob], x.name)), true);
   }
   $('lastBtn').addEventListener('click', openLast);
